@@ -1,0 +1,10 @@
+# Copy this file to terraform.tfvars and update the values
+
+resource_group_name = "rg-terraform-vm"
+location           = "East US"
+environment        = "dev"
+project_name       = "terraform-azure-vm"
+vm_name           = "vm-terraform"
+vm_size           = "Standard_B1s"
+admin_username    = "azureuser"
+ssh_public_key    = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQC... your-public-key-here"

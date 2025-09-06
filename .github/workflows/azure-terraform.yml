@@ -1,0 +1,170 @@
+name: Azure Terraform CI/CD
+
+on:
+  push:
+    branches: [ develop, main ]
+  pull_request:
+    branches: [ develop, main ]
+
+env:
+  TF_VERSION: '1.6.0'
+  AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+  AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+  AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+  AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+  TF_VAR_ssh_public_key: ${{ secrets.SSH_PUBLIC_KEY }}
+
+jobs:
+  terraform-plan:
+    name: 'Terraform Plan'
+    runs-on: ubuntu-latest
+    environment: development
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Setup Terraform
+      uses: hashicorp/setup-terraform@v3
+      with:
+        terraform_version: ${{ env.TF_VERSION }}
+
+    - name: Azure Login
+      uses: azure/login@v1
+      with:
+        client-id: ${{ env.AZURE_CLIENT_ID }}
+        client-secret: ${{ env.AZURE_CLIENT_SECRET }}
+        tenant-id: ${{ env.AZURE_TENANT_ID }}
+        subscription-id: ${{ env.AZURE_SUBSCRIPTION_ID }}
+
+    - name: Terraform Init
+      run: terraform init
+      working-directory: ./
+
+    - name: Terraform Validate
+      run: terraform validate
+      working-directory: ./
+
+    - name: Terraform Plan
+      run: terraform plan -out=tfplan
+      working-directory: ./
+      env:
+        TF_VAR_ssh_public_key: ${{ env.TF_VAR_ssh_public_key }}
+
+    - name: Upload Terraform Plan
+      uses: actions/upload-artifact@v4
+      with:
+        name: terraform-plan
+        path: tfplan
+
+  terraform-apply:
+    name: 'Terraform Apply'
+    runs-on: ubuntu-latest
+    environment: production
+    needs: terraform-plan
+    if: github.ref == 'refs/heads/develop' && github.event_name == 'push'
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Setup Terraform
+      uses: hashicorp/setup-terraform@v3
+      with:
+        terraform_version: ${{ env.TF_VERSION }}
+
+    - name: Azure Login
+      uses: azure/login@v1
+      with:
+        client-id: ${{ env.AZURE_CLIENT_ID }}
+        client-secret: ${{ env.AZURE_CLIENT_SECRET }}
+        tenant-id: ${{ env.AZURE_TENANT_ID }}
+        subscription-id: ${{ env.AZURE_SUBSCRIPTION_ID }}
+
+    - name: Download Terraform Plan
+      uses: actions/download-artifact@v4
+      with:
+        name: terraform-plan
+        path: ./
+
+    - name: Terraform Init
+      run: terraform init
+      working-directory: ./
+
+    - name: Terraform Apply
+      run: terraform apply -auto-approve tfplan
+      working-directory: ./
+      env:
+        TF_VAR_ssh_public_key: ${{ env.TF_VAR_ssh_public_key }}
+
+    - name: Get Terraform Outputs
+      id: terraform-outputs
+      run: |
+        echo "public_ip=$(terraform output -raw public_ip_address)" >> $GITHUB_OUTPUT
+        echo "vm_name=$(terraform output -raw virtual_machine_name)" >> $GITHUB_OUTPUT
+        echo "resource_group=$(terraform output -raw resource_group_name)" >> $GITHUB_OUTPUT
+      working-directory: ./
+
+    - name: Send Success Email
+      if: success()
+      uses: dawidd6/action-send-mail@v3
+      with:
+        server_address: smtp.gmail.com
+        server_port: 587
+        username: ${{ secrets.EMAIL_USERNAME }}
+        password: ${{ secrets.EMAIL_PASSWORD }}
+        subject: "✅ Terraform Deployment Successful - Azure VM Created"
+        to: ${{ secrets.DEVELOPMENT_EMAIL }}
+        from: ${{ secrets.EMAIL_USERNAME }}
+        body: |
+          <h2>🎉 Terraform Deployment Successful!</h2>
+          
+          <p><strong>Deployment Details:</strong></p>
+          <ul>
+            <li><strong>Repository:</strong> ${{ github.repository }}</li>
+            <li><strong>Branch:</strong> ${{ github.ref_name }}</li>
+            <li><strong>Commit:</strong> ${{ github.sha }}</li>
+            <li><strong>Triggered by:</strong> ${{ github.actor }}</li>
+            <li><strong>Deployment Time:</strong> ${{ github.event.head_commit.timestamp }}</li>
+          </ul>
+          
+          <p><strong>Azure Resources Created:</strong></p>
+          <ul>
+            <li><strong>VM Name:</strong> ${{ steps.terraform-outputs.outputs.vm_name }}</li>
+            <li><strong>Public IP:</strong> ${{ steps.terraform-outputs.outputs.public_ip }}</li>
+            <li><strong>Resource Group:</strong> ${{ steps.terraform-outputs.outputs.resource_group }}</li>
+          </ul>
+          
+          <p><strong>SSH Connection:</strong></p>
+          <code>ssh azureuser@${{ steps.terraform-outputs.outputs.public_ip }}</code>
+          
+          <p>View the full deployment logs: <a href="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}">GitHub Actions Run</a></p>
+        html: true
+
+    - name: Send Failure Email
+      if: failure()
+      uses: dawidd6/action-send-mail@v3
+      with:
+        server_address: smtp.gmail.com
+        server_port: 587
+        username: ${{ secrets.EMAIL_USERNAME }}
+        password: ${{ secrets.EMAIL_PASSWORD }}
+        subject: "❌ Terraform Deployment Failed - Azure VM Creation"
+        to: ${{ secrets.DEVELOPMENT_EMAIL }}
+        from: ${{ secrets.EMAIL_USERNAME }}
+        body: |
+          <h2>❌ Terraform Deployment Failed!</h2>
+          
+          <p><strong>Deployment Details:</strong></p>
+          <ul>
+            <li><strong>Repository:</strong> ${{ github.repository }}</li>
+            <li><strong>Branch:</strong> ${{ github.ref_name }}</li>
+            <li><strong>Commit:</strong> ${{ github.sha }}</li>
+            <li><strong>Triggered by:</strong> ${{ github.actor }}</li>
+            <li><strong>Failed at:</strong> ${{ github.event.head_commit.timestamp }}</li>
+          </ul>
+          
+          <p>Please check the deployment logs for more details.</p>
+          
+          <p>View the full deployment logs: <a href="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}">GitHub Actions Run</a></p>
+        html: true
